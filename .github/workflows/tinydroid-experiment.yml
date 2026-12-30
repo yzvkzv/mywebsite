@@ -1,5 +1,7 @@
 name: Tinydroid live experiment (personal)
 on:
+  push:
+    branches: [tinydroid-experiment]
   workflow_dispatch:
 permissions:
   contents: read
