@@ -1,0 +1,48 @@
+name: Tinydroid experiment (personal)
+on:
+  push:
+    branches: [tinydroid-experiment]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Environment
+        run: |
+          uname -a; ldd --version | head -1; df -h .; free -m; ls -l /dev/full; stat -f -c '%T' /dev || true
+      - name: Download Tinydroid v0.11.5 and verify checksum
+        run: |
+          curl -fL -o tinydroid.tar.xz https://github.com/zhinea/tinydroid/releases/download/v0.11.5/tinydroid-v0.11.5-linux-x86_64.tar.xz
+          curl -fL -o SHA256SUMS https://github.com/zhinea/tinydroid/releases/download/v0.11.5/SHA256SUMS
+          grep 'tinydroid-v0.11.5-linux-x86_64.tar.xz' SHA256SUMS > check.sha256
+          sed -i 's|tinydroid-v0.11.5-linux-x86_64.tar.xz|tinydroid.tar.xz|' check.sha256
+          sha256sum -c check.sha256
+          mkdir td && tar -xJf tinydroid.tar.xz -C td --strip-components=1 || tar -xJf tinydroid.tar.xz -C td
+          find td -maxdepth 2 -type f -name tinydroid -o -maxdepth 1 -type d | head -20
+          ls -la td
+      - name: Download Lokava APK v2.4.5 (public link, no credentials)
+        run: |
+          curl -fL -o lokava.apk "https://drive.google.com/uc?export=download&id=1eWxRPZVWxUoALWsrcolsAgCalNxa-pAi"
+          ls -lh lokava.apk; file lokava.apk
+          echo "1901d24fee1061f248a2e1a0f7960ac5d5a3a585814b5398a104ef6f281ecb27  lokava.apk" | sha256sum -c -
+      - name: Run Tinydroid headless with Lokava, measure RAM/CPU, screenshot
+        run: |
+          cd td
+          BIN=$(find . -maxdepth 2 -type f -name tinydroid | head -1)
+          echo "BIN=$BIN"; chmod +x "$BIN"
+          /usr/bin/time -v timeout 90 "$BIN" --no-stats --no-adb --net --locale id-ID --script "wait 20000; shot ../shot1.png; mem; wait 10000; shot ../shot2.png; mem" ../lokava.apk > ../tinydroid.log 2>&1 || echo "exit=$?" >> ../tinydroid.log
+          cat ../tinydroid.log
+          ls -lh ../shot*.png 2>/dev/null || echo "no screenshots"
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tinydroid-experiment-results
+          path: |
+            tinydroid.log
+            shot1.png
+            shot2.png
+          if-no-files-found: ignore
