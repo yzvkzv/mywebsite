@@ -1,48 +1,149 @@
-name: Tinydroid experiment (personal)
+name: Tinydroid live experiment (personal)
 on:
-  push:
-    branches: [tinydroid-experiment]
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: tinydroid-live-experiment
+  cancel-in-progress: true
 jobs:
-  smoke:
+  live:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
+    env:
+      SESSION_SECONDS: "720"
+      TINYDROID_PORT: "18080"
     steps:
-      - name: Environment
+      - name: Check protected-tunnel email secret is configured
+        env:
+          ALLOWED_MAIL: ${{ secrets.TINYDROID_ALLOWED_MAIL }}
         run: |
-          uname -a; ldd --version | head -1; df -h .; free -m; ls -l /dev/full; stat -f -c '%T' /dev || true
+          set -eu
+          if [ -z "${ALLOWED_MAIL:-}" ]; then
+            echo "::error::Repository secret TINYDROID_ALLOWED_MAIL is not configured; refusing to start a public tunnel."
+            exit 1
+          fi
+          echo "Protected tunnel email secret is configured (value hidden)."
       - name: Download Tinydroid v0.11.5 and verify checksum
         run: |
+          set -eu
           curl -fL -o tinydroid.tar.xz https://github.com/zhinea/tinydroid/releases/download/v0.11.5/tinydroid-v0.11.5-linux-x86_64.tar.xz
           curl -fL -o SHA256SUMS https://github.com/zhinea/tinydroid/releases/download/v0.11.5/SHA256SUMS
           grep 'tinydroid-v0.11.5-linux-x86_64.tar.xz' SHA256SUMS > check.sha256
           sed -i 's|tinydroid-v0.11.5-linux-x86_64.tar.xz|tinydroid.tar.xz|' check.sha256
           sha256sum -c check.sha256
-          mkdir td && tar -xJf tinydroid.tar.xz -C td --strip-components=1 || tar -xJf tinydroid.tar.xz -C td
-          find td -maxdepth 2 -type f -name tinydroid -o -maxdepth 1 -type d | head -20
-          ls -la td
-      - name: Download Lokava APK v2.4.5 (public link, no credentials)
+          mkdir td
+          tar -xJf tinydroid.tar.xz -C td --strip-components=1 || tar -xJf tinydroid.tar.xz -C td
+          BIN=$(find td -maxdepth 2 -type f -name tinydroid | head -1)
+          test -n "$BIN"
+          chmod +x "$BIN"
+          echo "TINYDROID_BIN=$BIN" >> "$GITHUB_ENV"
+      - name: Download Lokava APK v2.4.5 and verify checksum
         run: |
+          set -eu
           curl -fL -o lokava.apk "https://drive.usercontent.google.com/download?id=1eWxRPZVWxUoALWsrcolsAgCalNxa-pAi&export=download&confirm=t"
-          ls -lh lokava.apk; file lokava.apk
           echo "1901d24fee1061f248a2e1a0f7960ac5d5a3a585814b5398a104ef6f281ecb27  lokava.apk" | sha256sum -c -
-      - name: Run Tinydroid headless with Lokava, measure RAM/CPU, screenshot
+      - name: Download official cloudflared and verify GitHub digest
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          cd td
-          BIN=$(find . -maxdepth 2 -type f -name tinydroid | head -1)
-          echo "BIN=$BIN"; chmod +x "$BIN"
-          /usr/bin/time -v timeout 90 "$BIN" --no-stats --no-adb --net --locale id-ID --script "wait 20000; shot ../shot1.png; mem; wait 10000; shot ../shot2.png; mem" ../lokava.apk > ../tinydroid.log 2>&1 || echo "exit=$?" >> ../tinydroid.log
-          cat ../tinydroid.log
-          ls -lh ../shot*.png 2>/dev/null || echo "no screenshots"
-      - name: Upload artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: tinydroid-experiment-results
-          path: |
-            tinydroid.log
-            shot1.png
-            shot2.png
-          if-no-files-found: ignore
+          set -eu
+          gh api repos/cloudflare/cloudflared/releases/latest > cloudflared-release.json
+          python3 - <<'PY'
+          import json, re, sys
+          with open('cloudflared-release.json') as f:
+              release = json.load(f)
+          tag = release['tag_name']
+          version = tuple(int(x) for x in re.findall(r'\d+', tag)[:3])
+          if version < (2026, 9, 3):
+              sys.exit(f'cloudflared {tag} is too old for protected quick tunnels')
+          assets = [a for a in release['assets'] if a['name'] == 'cloudflared-linux-amd64']
+          if len(assets) != 1:
+              sys.exit('cloudflared-linux-amd64 asset not found exactly once')
+          asset = assets[0]
+          digest = asset.get('digest') or ''
+          if not digest.startswith('sha256:'):
+              sys.exit('cloudflared asset has no sha256 digest in GitHub release metadata')
+          with open('cloudflared.env', 'w') as f:
+              f.write(f"CLOUDFLARED_TAG={tag}\n")
+              f.write(f"CLOUDFLARED_URL={asset['browser_download_url']}\n")
+              f.write(f"CLOUDFLARED_SHA256={digest.removeprefix('sha256:')}\n")
+          print(f"cloudflared {tag} supports protected quick tunnels")
+          PY
+          set -a
+          . ./cloudflared.env
+          set +a
+          curl -fL -o cloudflared "$CLOUDFLARED_URL"
+          echo "$CLOUDFLARED_SHA256  cloudflared" | sha256sum -c -
+          chmod +x cloudflared
+          ./cloudflared --version
+      - name: Run protected live session for 12 minutes
+        env:
+          ALLOWED_MAIL: ${{ secrets.TINYDROID_ALLOWED_MAIL }}
+        run: |
+          set -eu
+          cleanup() {
+            kill "${CF_PID:-}" "${TD_PID:-}" 2>/dev/null || true
+            wait "${CF_PID:-}" "${TD_PID:-}" 2>/dev/null || true
+          }
+          trap cleanup EXIT INT TERM
+          "$TINYDROID_BIN" --serve "$TINYDROID_PORT" --no-stats --no-adb --locale id-ID --app lokava.apk > tinydroid-live.log 2>&1 &
+          TD_PID=$!
+          for i in $(seq 1 60); do
+            if curl -fsS "http://127.0.0.1:$TINYDROID_PORT/" -o tinydroid-local.html; then
+              break
+            fi
+            if ! kill -0 "$TD_PID" 2>/dev/null; then
+              echo "::error::Tinydroid exited before serving localhost"
+              cat tinydroid-live.log || true
+              exit 1
+            fi
+            sleep 1
+          done
+          test -s tinydroid-local.html
+          echo "Tinydroid is serving on localhost:$TINYDROID_PORT"
+          ./cloudflared tunnel --url "http://127.0.0.1:$TINYDROID_PORT" --allowed-mail "$ALLOWED_MAIL" --output json > cloudflared.jsonl 2> cloudflared.err &
+          CF_PID=$!
+          TUNNEL_URL=""
+          for i in $(seq 1 60); do
+            TUNNEL_URL=$(python3 - <<'PY' 2>/dev/null || true
+          import json, re
+          for path in ('cloudflared.jsonl', 'cloudflared.err'):
+              try:
+                  text = open(path).read()
+              except FileNotFoundError:
+                  continue
+              m = re.search(r'https://[a-z0-9-]+\.trycloudflare\.com', text)
+              if m:
+                  print(m.group(0))
+                  raise SystemExit
+          PY
+          )
+            if [ -n "$TUNNEL_URL" ]; then
+              break
+            fi
+            if ! kill -0 "$CF_PID" 2>/dev/null; then
+              echo "::error::cloudflared exited before creating protected tunnel"
+              cat cloudflared.err || true
+              exit 1
+            fi
+            sleep 1
+          done
+          test -n "$TUNNEL_URL"
+          HTTP_CODE=$(curl -sS -o unauthenticated.html -w '%{http_code}' "$TUNNEL_URL/" || true)
+          echo "Unauthenticated tunnel check HTTP $HTTP_CODE"
+          if grep -qi 'tinydroid' unauthenticated.html && ! grep -qiE 'cloudflare access|one-time|sign in|login' unauthenticated.html; then
+            echo "::error::Unauthenticated check appears to expose Tinydroid; stopping session."
+            exit 1
+          fi
+          {
+            echo "## Tinydroid live experiment"
+            echo
+            echo "Protected URL: $TUNNEL_URL"
+            echo
+            echo "Access: email one-time PIN for the configured recipient only."
+            echo "Session: 12 minutes from this step; offline Lokava, no ADB, no account login."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "PROTECTED_TUNNEL_URL=$TUNNEL_URL"
+          echo "Session will stop automatically after $SESSION_SECONDS seconds."
+          sleep "$SESSION_SECONDS"
