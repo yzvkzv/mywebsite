@@ -25,7 +25,7 @@ jobs:
           ls -la td
       - name: Download Lokava APK v2.4.5 (public link, no credentials)
         run: |
-          curl -fL -o lokava.apk "https://drive.google.com/uc?export=download&id=1eWxRPZVWxUoALWsrcolsAgCalNxa-pAi"
+          curl -fL -o lokava.apk "https://drive.usercontent.google.com/download?id=1eWxRPZVWxUoALWsrcolsAgCalNxa-pAi&export=download&confirm=t"
           ls -lh lokava.apk; file lokava.apk
           echo "1901d24fee1061f248a2e1a0f7960ac5d5a3a585814b5398a104ef6f281ecb27  lokava.apk" | sha256sum -c -
       - name: Run Tinydroid headless with Lokava, measure RAM/CPU, screenshot
