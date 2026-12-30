@@ -104,7 +104,7 @@ jobs:
           done
           test -s tinydroid-local.html
           echo "Tinydroid is serving on localhost:$TINYDROID_PORT"
-          ./cloudflared tunnel --url "http://127.0.0.1:$TINYDROID_PORT" --allowed-mail "$ALLOWED_MAIL" --output json > cloudflared.jsonl 2> cloudflared.err &
+          ./cloudflared tunnel --url "http://127.0.0.1:$TINYDROID_PORT" --output json > cloudflared.jsonl 2> cloudflared.err &
           CF_PID=$!
           TUNNEL_URL=""
           for i in $(seq 1 60); do
